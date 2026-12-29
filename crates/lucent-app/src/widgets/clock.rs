@@ -201,7 +201,7 @@ impl DockWidget for Clock {
                 self.month = Some(super::calendar::add_months(month, 1)).filter(|m| *m != this);
             }
             y += 30.0;
-            let week_start = format::first_weekday(cx.lang);
+            let week_start = format::week_start(cx.lang, &cx.settings.week_start);
             let cw = r[2] / 7.0;
             for i in 0..7u32 {
                 let name: String = format::weekday_short(cx.lang, (week_start + i) % 7).replace('.', "").chars().take(2).collect();

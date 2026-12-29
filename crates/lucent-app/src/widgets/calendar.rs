@@ -442,7 +442,7 @@ impl DockWidget for Calendar {
         y += 22.0 + 8.0;
 
         let cw = (lw - 6.0 * 4.0) / 7.0;
-        let week_start = format::first_weekday(cx.lang);
+        let week_start = format::week_start(cx.lang, &cx.settings.week_start);
         for i in 0..7u32 {
             let c = [ui.at(left, i as f32 * (cw + 4.0), cw), y, cw, 16.0];
             ui.quad(Quad::new(c[0], c[1], c[2], c[3], t.card).radius(8.0));

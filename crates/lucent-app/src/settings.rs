@@ -1333,6 +1333,21 @@ fn build() -> Table {
         }),
     );
     b.row(
+        K("settings.weekStart"),
+        Some("settings.weekStartHint"),
+        seg(&["monday", "sunday", "auto"], |s| s.week_start.clone(), |s, v| s.week_start = v.into(), |l, v| {
+            tr(
+                l,
+                match v {
+                    "monday" => "settings.weekMonday",
+                    "sunday" => "settings.weekSunday",
+                    _ => "settings.timeAuto",
+                },
+            )
+            .into()
+        }),
+    );
+    b.row(
         K("settings.timeFormat"),
         Some("settings.timeFormatHint"),
         seg(&["auto", "12h", "24h"], |s| s.time_format.clone(), |s, v| s.time_format = v.into(), |l, v| {

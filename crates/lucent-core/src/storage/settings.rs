@@ -585,6 +585,8 @@ pub struct Settings {
     pub ai_colors: bool,
     /// The clock's date order: "auto" (the language's) | "dmy" (31/12/2026) | "mdy" (12/31/2026) | "ymd" (2026-12-31).
     pub date_format: String,
+    /// Calendar first day of the week: "monday" (default) | "sunday" | "auto" (follows the language).
+    pub week_start: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
     /// `None` = the default mark.
     pub start_button_image_path: Option<String>,
@@ -751,6 +753,7 @@ impl Default for Settings {
             ai_symbols: false,
             ai_colors: false,
             date_format: "auto".into(),
+            week_start: "monday".into(),
             start_button_image_path: None,
             start_button_windows_logo: false,
             start_button_width: 1.0,
@@ -896,6 +899,9 @@ impl Settings {
         }
         if !matches!(settings.date_format.as_str(), "dmy" | "mdy" | "ymd") {
             settings.date_format = "auto".into();
+        }
+        if !matches!(settings.week_start.as_str(), "auto" | "sunday") {
+            settings.week_start = "monday".into();
         }
         if !matches!(settings.gpu_preference.as_str(), "integrated" | "discrete") {
             settings.gpu_preference = "auto".into();
@@ -1442,6 +1448,14 @@ mod tests {
         assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"4"}"#).0.tray_icon_size, "14");
         assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"NaN"}"#).0.tray_icon_size, "medium");
         assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"huge"}"#).0.tray_icon_size, "medium");
+    }
+
+    #[test]
+    fn week_start_defaults_to_monday_and_validates() {
+        assert_eq!(Settings::default().week_start, "monday");
+        assert_eq!(Settings::parse(r#"{"weekStart":"sunday"}"#).0.week_start, "sunday");
+        assert_eq!(Settings::parse(r#"{"weekStart":"auto"}"#).0.week_start, "auto");
+        assert_eq!(Settings::parse(r#"{"weekStart":"tuesday"}"#).0.week_start, "monday");
     }
 }
 

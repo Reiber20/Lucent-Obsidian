@@ -285,9 +285,25 @@ pub fn month_day(lang: Lang, d: NaiveDate) -> String {
     }
 }
 
-/// `firstDayOfWeek` as days from Monday: Monday in French, Sunday otherwise (as the WebView).
+/// `firstDayOfWeek` as days from Monday (0 = Monday, 6 = Sunday).
 pub fn first_weekday(lang: Lang) -> u32 {
-    if lang == Lang::Fr { 0 } else { 6 }
+    if matches!(
+        lang,
+        Lang::Fr | Lang::Es | Lang::De | Lang::Tr | Lang::Pt | Lang::It | Lang::Ru | Lang::Uk | Lang::Pl | Lang::Nl
+    ) {
+        0
+    } else {
+        6
+    }
+}
+
+/// Calendar first day of the week honoring `settings.week_start` ("monday" | "sunday" | "auto").
+pub fn week_start(lang: Lang, setting: &str) -> u32 {
+    match setting {
+        "monday" => 0,
+        "sunday" => 6,
+        _ => first_weekday(lang),
+    }
 }
 
 /// `formatRelativeDay`: "today" / "tomorrow" / "on Thursday".
@@ -545,5 +561,9 @@ mod tests {
         assert_eq!(medium_date(Lang::En, t.date()), "Fri, Dec 4");
         assert_eq!(clock(3725.0), "1:02:05");
         assert_eq!(clock(65.0), "01:05");
+        assert_eq!(week_start(Lang::En, "monday"), 0);
+        assert_eq!(week_start(Lang::Es, "sunday"), 6);
+        assert_eq!(week_start(Lang::Es, "auto"), 0);
+        assert_eq!(week_start(Lang::En, "auto"), 6);
     }
 }
