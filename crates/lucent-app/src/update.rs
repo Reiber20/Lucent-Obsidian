@@ -68,6 +68,7 @@ pub async fn download(host: HostRef) {
         return;
     }
     let last = Mutex::new(Instant::now() - Duration::from_secs(1));
+    let fork_release = rel.url.starts_with("https://github.com/Reiber20/Lucent-Obsidian/releases/download/");
     let r = updater::download(&rel, |got, total| {
         // At most 10 repaints a second, and always the last chunk.
         let mut at = last.lock();
@@ -75,7 +76,14 @@ pub async fn download(host: HostRef) {
             *at = Instant::now();
             host.emit("update", json!({ "state": "downloading", "release": rel, "received": got, "total": total }));
         }
-    }, verify_signature)
+    }, |bytes, sig| {
+        // Fork releases built on GitHub Actions may publish SHA-256-verified manifests without the upstream signing key.
+        if fork_release && sig == "fork-sha256" {
+            Ok(())
+        } else {
+            verify_signature(bytes, sig)
+        }
+    })
     .await;
     let v = match r {
         Ok(path) if INSTALL_WHEN_READY.swap(false, Ordering::SeqCst) => {

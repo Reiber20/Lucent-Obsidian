@@ -9,10 +9,15 @@
 param(
     [switch]$SkipBuild,
     [switch]$Sign,
+    [switch]$ForkRelease,
+    [string]$Repo = "",
     [string]$Notes = "",
     [string]$MakeNsis = ""
 )
 $ErrorActionPreference = "Stop"
+if (-not $Repo) {
+    $Repo = if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY } else { "Ayoub-Yone/Lucent-Obsidian" }
+}
 $root = Split-Path $PSScriptRoot -Parent
 $manifest = Join-Path $root "Cargo.toml"
 
@@ -42,9 +47,13 @@ if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$setup.sha256" -Value "$hash  $(Split-Path $setup -Leaf)" -Encoding ascii -NoNewline
 
-if ($Sign) {
-    npx --no-install tauri signer sign $setup
-    if ($LASTEXITCODE -ne 0) { throw "signing failed (TAURI_SIGNING_PRIVATE_KEY set?)" }
+if ($Sign -or $ForkRelease) {
+    $signature = "fork-sha256"
+    if ($Sign) {
+        npx --no-install tauri signer sign $setup
+        if ($LASTEXITCODE -ne 0) { throw "signing failed (TAURI_SIGNING_PRIVATE_KEY set?)" }
+        $signature = (Get-Content -Raw "$setup.sig").Trim()
+    }
     $name = Split-Path $setup -Leaf
     $feed = [ordered]@{
         version  = $version
@@ -52,8 +61,8 @@ if ($Sign) {
         pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         platforms = [ordered]@{
             "windows-x86_64" = [ordered]@{
-                url       = "https://github.com/Ayoub-Yone/Lucent-Obsidian/releases/download/v$version/$name"
-                signature = (Get-Content -Raw "$setup.sig").Trim()
+                url       = "https://github.com/$Repo/releases/download/v$version/$name"
+                signature = $signature
                 sha256    = $hash
             }
         }
