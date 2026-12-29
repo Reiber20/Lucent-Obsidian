@@ -1464,8 +1464,13 @@ impl Bar {
         if live != self.thumbs {
             self.thumbs = live;
             let items = self.thumbs.iter().map(|(h, r)| (*h, r.map(f64::from))).collect();
-            if let Err(e) = window_previews::set_live(self.hwnd.0 as isize, (self.sx(), self.scale), items) {
-                eprintln!("lucent-obsidian: live previews: {e}");
+            match window_previews::set_live_checked(self.hwnd.0 as isize, (self.sx(), self.scale), items) {
+                Ok(missing) => {
+                    if self.dock.set_missing_thumbs(missing) {
+                        self.redraw();
+                    }
+                }
+                Err(e) => eprintln!("lucent-obsidian: live previews: {e}"),
             }
         }
     }

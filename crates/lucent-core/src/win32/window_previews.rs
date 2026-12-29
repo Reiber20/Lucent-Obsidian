@@ -8,7 +8,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, RECT, SIZE};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
@@ -193,24 +193,78 @@ pub fn fit_in(boxed: RECT, src_w: i32, src_h: i32) -> RECT {
     RECT { left, top, right: left + w, bottom: top + h }
 }
 
+/// Destination rect for a minimized window's cached DWM thumbnail size `(cx, cy)`.
+fn iconic_dest(boxed: RECT, src_size: SIZE, scale: (f64, f64)) -> Option<RECT> {
+    if src_size.cx <= 0 || src_size.cy <= 0 {
+        return None;
+    }
+    Some(fit_in(boxed, (src_size.cx as f64 * scale.0 / scale.1).round() as i32, src_size.cy))
+}
+
+fn thumbnail_props(source: HWND, thumb: isize, boxed: RECT, scale: (f64, f64)) -> Option<windows::Win32::Graphics::Dwm::DWM_THUMBNAIL_PROPERTIES> {
+    use windows::Win32::Graphics::Dwm::{
+        DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
+        DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize,
+    };
+    if unsafe { IsIconic(source).as_bool() } {
+        let mut sz = SIZE::default();
+        if unsafe { DwmQueryThumbnailSourceSize(thumb, &mut sz) }.is_err() {
+            return None;
+        }
+        return Some(DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination: iconic_dest(boxed, sz, scale)?,
+            opacity: 255,
+            fVisible: true.into(),
+            fSourceClientAreaOnly: false.into(),
+            ..Default::default()
+        });
+    }
+    // Crop Windows 10/11's invisible resize borders, as the PNG capture does.
+    let mut outer = RECT::default();
+    let mut frame = RECT::default();
+    unsafe {
+        GetWindowRect(source, &mut outer).ok()?;
+        if DwmGetWindowAttribute(source, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+            frame = outer;
+        }
+    }
+    let src = RECT { left: frame.left - outer.left, top: frame.top - outer.top, right: frame.right - outer.left, bottom: frame.bottom - outer.top };
+    Some(DWM_THUMBNAIL_PROPERTIES {
+        dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+        rcDestination: fit_in(boxed, ((src.right - src.left) as f64 * scale.0 / scale.1).round() as i32, src.bottom - src.top),
+        rcSource: src,
+        opacity: 255,
+        fVisible: true.into(),
+        fSourceClientAreaOnly: false.into(),
+    })
+}
+
 /// Show live thumbnails of `items` (listed app windows; boxes in client px / `scale` (across, down), CSS px)
 /// inside the window `dest`; its other live thumbnails are removed. An empty list removes them all.
-pub fn set_live(dest: isize, scale: (f64, f64), mut items: Vec<(i64, [f64; 4])>) -> Result<(), String> {
+pub fn set_live(dest: isize, scale: (f64, f64), items: Vec<(i64, [f64; 4])>) -> Result<(), String> {
+    set_live_checked(dest, scale, items).map(|_| ())
+}
+
+/// Like `set_live`, also returning the `hwnd`s whose live thumbnail could not be shown (so a minimized card can
+/// fall back to its icon placeholder).
+pub fn set_live_checked(dest: isize, scale: (f64, f64), mut items: Vec<(i64, [f64; 4])>) -> Result<Vec<i64>, String> {
     if !items.is_empty() {
         let listed_now: Vec<i64> = apps_enum::list_apps().iter().flat_map(|a| a.windows.iter().map(|w| w.hwnd)).collect();
         items.retain(|(h, _)| listed_now.contains(h));
     }
-    show_live(dest, scale, items)
+    show_live_checked(dest, scale, items)
 }
 
 /// `set_live` for windows that were just listed (the Alt+Tab switcher): no second enumeration.
 pub fn show_live(dest: isize, scale: (f64, f64), items: Vec<(i64, [f64; 4])>) -> Result<(), String> {
-    use windows::Win32::Graphics::Dwm::{
-        DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
-        DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
-    };
+    show_live_checked(dest, scale, items).map(|_| ())
+}
+
+fn show_live_checked(dest: isize, scale: (f64, f64), items: Vec<(i64, [f64; 4])>) -> Result<Vec<i64>, String> {
+    use windows::Win32::Graphics::Dwm::{DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties};
     let mut live = LIVE.lock();
-    let wanted: Vec<(i64, [f64; 4])> = items.into_iter().filter(|(h, _)| !unsafe { IsIconic(hwnd_of(*h)).as_bool() }).collect();
+    let wanted = items;
     live.retain(|(d, h, thumb)| {
         let keep = *d != dest || wanted.iter().any(|(w, _)| w == h);
         if !keep {
@@ -221,8 +275,9 @@ pub fn show_live(dest: isize, scale: (f64, f64), items: Vec<(i64, [f64; 4])>) ->
         keep
     });
     if wanted.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let mut missing = Vec::new();
     let dest_hwnd = HWND(dest as *mut core::ffi::c_void);
     for (hwnd, r) in wanted {
         let source = hwnd_of(hwnd);
@@ -233,46 +288,54 @@ pub fn show_live(dest: isize, scale: (f64, f64), items: Vec<(i64, [f64; 4])>) ->
                     live.push((dest, hwnd, t));
                     t
                 }
-                Err(_) => continue,
+                Err(_) => {
+                    missing.push(hwnd);
+                    continue;
+                }
             },
         };
-        // Crop Windows 10/11's invisible resize borders, as the PNG capture does.
-        let mut outer = RECT::default();
-        let mut frame = RECT::default();
-        unsafe {
-            if GetWindowRect(source, &mut outer).is_err() {
-                continue;
-            }
-            if DwmGetWindowAttribute(source, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
-                frame = outer;
-            }
-        }
-        let src = RECT { left: frame.left - outer.left, top: frame.top - outer.top, right: frame.right - outer.left, bottom: frame.bottom - outer.top };
         let boxed = RECT {
             left: (r[0] * scale.0).round() as i32,
             top: (r[1] * scale.1).round() as i32,
             right: ((r[0] + r[2]) * scale.0).round() as i32,
             bottom: ((r[1] + r[3]) * scale.1).round() as i32,
         };
-        let props = DWM_THUMBNAIL_PROPERTIES {
-            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
-            rcDestination: fit_in(boxed, ((src.right - src.left) as f64 * scale.0 / scale.1).round() as i32, src.bottom - src.top),
-            rcSource: src,
-            opacity: 255,
-            fVisible: true.into(),
-            fSourceClientAreaOnly: false.into(),
+        let Some(props) = thumbnail_props(source, thumb, boxed, scale) else {
+            if let Some(pos) = live.iter().position(|(d, h, _)| *d == dest && *h == hwnd) {
+                let (_, _, t) = live.remove(pos);
+                unsafe {
+                    let _ = DwmUnregisterThumbnail(t);
+                }
+            }
+            missing.push(hwnd);
+            continue;
         };
-        unsafe {
-            let _ = DwmUpdateThumbnailProperties(thumb, &props);
+        if unsafe { DwmUpdateThumbnailProperties(thumb, &props) }.is_err() {
+            if let Some(pos) = live.iter().position(|(d, h, _)| *d == dest && *h == hwnd) {
+                let (_, _, t) = live.remove(pos);
+                unsafe {
+                    let _ = DwmUnregisterThumbnail(t);
+                }
+            }
+            missing.push(hwnd);
         }
     }
-    Ok(())
+    Ok(missing)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, fit_in, is_blank};
-    use windows::Win32::Foundation::RECT;
+    use super::{fit, fit_in, iconic_dest, is_blank};
+    use windows::Win32::Foundation::{RECT, SIZE};
+
+    #[test]
+    fn iconic_thumbnails_use_cached_dwm_dimensions_and_reject_empty() {
+        let boxed = RECT { left: 100, top: 50, right: 500, bottom: 290 };
+        assert_eq!(iconic_dest(boxed, SIZE { cx: 0, cy: 0 }, (1.0, 1.0)), None);
+        assert_eq!(iconic_dest(boxed, SIZE { cx: 1920, cy: 0 }, (1.0, 1.0)), None);
+        let r = iconic_dest(boxed, SIZE { cx: 1920, cy: 1080 }, (1.0, 1.0)).unwrap();
+        assert_eq!((r.left, r.top, r.right, r.bottom), (100, 57, 500, 282));
+    }
 
     #[test]
     fn live_thumbnails_are_centred_in_their_box() {

@@ -202,11 +202,10 @@ impl Preview {
         self.control_buttons(rtl).find_map(|(action, r)| inside(r, p).then_some(action))
     }
 
-    /// Live DWM thumbnail boxes (shown windows only).
+    /// Live DWM thumbnail boxes (shown and minimized windows).
     pub fn live(&self) -> Vec<(i64, [f32; 4])> {
         self.items
             .iter()
-            .filter(|it| !it.minimized)
             .map(|it| {
                 let t = it.thumb;
                 (it.hwnd, [t[0] + LIVE_INSET, t[1] + LIVE_INSET, t[2] - 2.0 * LIVE_INSET, t[3] - 2.0 * LIVE_INSET])
@@ -287,8 +286,8 @@ mod tests {
         assert_eq!(ltr.item_at((c[0] + 5.0, c[1] + 5.0)), Some((2, true)));
         let t = ltr.items[1].thumb;
         assert_eq!(ltr.item_at((t[0] + 5.0, t[1] + 5.0)), Some((1, false)));
-        // Minimized windows get no live thumbnail.
-        assert_eq!(ltr.live().iter().map(|l| l.0).collect::<Vec<_>>(), [100, 102]);
+        // Both shown and minimized windows request a live DWM thumbnail.
+        assert_eq!(ltr.live().iter().map(|l| l.0).collect::<Vec<_>>(), [100, 101, 102]);
         // A narrow screen keeps what fits.
         assert_eq!(Preview::new(&app(20), [100.0, 200.0, 60.0, 40.0], 199.0, None, 800.0, false, |t, _| t.to_string()).unwrap().items.len(), max_items(800.0));
     }

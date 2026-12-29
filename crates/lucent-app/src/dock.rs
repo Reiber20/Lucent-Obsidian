@@ -538,6 +538,7 @@ pub struct Dock {
     hover_app: Option<(String, f32)>,
     preview_press: Option<PreviewPress>,
     preview_stale: bool,
+    preview_missing: Vec<i64>,
     /// The jump list rows of the open app menu.
     jump: Vec<jump_list::Item>,
     /// The widgets on this dock, and the whole stored strip (apps included) for their order.
@@ -759,6 +760,7 @@ impl Dock {
             preview_press: None,
             jump: Vec::new(),
             preview_stale: false,
+            preview_missing: Vec::new(),
             widgets: Widgets::new(Vec::new()),
             layout_items: vec![Item { instance: "apps-default".into(), widget: "apps".into(), span: Span::Auto }],
             room: 0.0,
@@ -1457,10 +1459,20 @@ impl Dock {
         true
     }
 
+    pub fn set_missing_thumbs(&mut self, mut missing: Vec<i64>) -> bool {
+        missing.sort_unstable();
+        if missing == self.preview_missing {
+            return false;
+        }
+        self.preview_missing = missing;
+        true
+    }
+
     fn close_preview(&mut self) {
         self.preview = None;
         self.preview_alpha = 0.0;
         self.preview_press = None;
+        self.preview_missing.clear();
     }
 
     /// The card for `app_id` over its icon (titles shortened with `m`).
@@ -1485,6 +1497,7 @@ impl Dock {
         if !same {
             self.preview_alpha = 0.0;
             self.preview_press = None;
+            self.preview_missing.clear();
         }
     }
 
@@ -2875,10 +2888,11 @@ impl Dock {
                 let gw = m.measure("\u{00D7}", style)[0] / p.s;
                 p.text(m, "\u{00D7}", 13.0, 600, false, c[0] + (c[2] - gw) / 2.0, c[1] + c[3] / 2.0, false, color);
             }
-            // Thumbnail box: DWM draws the live window over it; a minimized window shows its app icon instead.
+            // Thumbnail box: DWM draws the live window over it (including minimized cached surfaces); if DWM has no
+            // surface for a minimized window, fall back to its app icon and « Minimized ».
             let th = it.thumb;
             p.quad(Quad::new(th[0], th[1], th[2], th[3], t.card).radius(preview::THUMB_RADIUS).border(1.0, t.border).opacity(a));
-            if it.minimized {
+            if it.minimized && self.preview_missing.contains(&it.hwnd) {
                 let s = 36.0;
                 let (tcx, tcy) = (th[0] + th[2] / 2.0, th[1] + th[3] / 2.0 - 9.0);
                 icon(p, [tcx - s / 2.0, tcy - s / 2.0, s, s]);
