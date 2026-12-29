@@ -1,0 +1,69 @@
+name: sync-upstream
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge upstream updates
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/Ayoub-Yone/Lucent-Obsidian.git
+          git fetch upstream main --tags
+
+          NEW_COMMITS=$(git rev-list --count HEAD..upstream/main)
+          if [ "$NEW_COMMITS" -eq 0 ]; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "Already up to date with upstream/main."
+            exit 0
+          fi
+
+          if git merge --no-commit --no-ff upstream/main; then
+            # Preserve fork CI workflows if upstream modified them (GITHUB_TOKEN lacks workflow push scope).
+            if git diff --cached --name-only | grep -q '^\.github/workflows/'; then
+              git checkout HEAD -- .github/workflows/
+            fi
+            if git diff --cached --quiet; then
+              git commit --allow-empty -m "chore: acknowledge upstream workflow-only changes"
+              git push origin main
+              echo "updated=false" >> "$GITHUB_OUTPUT"
+              echo "Only workflow files differed; recorded without triggering build."
+              exit 0
+            fi
+            git commit -m "chore: sync upstream Ayoub-Yone/Lucent-Obsidian"
+            git push origin main
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          else
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            git merge --abort || true
+            gh issue create \
+              --title "Conflicto al sincronizar actualizacion de upstream" \
+              --body "La sincronizacion automatica con \`Ayoub-Yone/Lucent-Obsidian\` encontro un conflicto y no sobreescribio tus cambios.\n\nArchivos en conflicto:\n\`\`\`\n${CONFLICTS}\n\`\`\`"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      - name: Trigger fork build and release
+        if: steps.merge.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main

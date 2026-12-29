@@ -9,7 +9,7 @@ on:
       installer_run:
         description: Only test the installer that this run built
 permissions:
-  contents: read
+  contents: write
   actions: read
 # A new push on the same branch or PR cancels the run it replaced.
 concurrency:
@@ -34,7 +34,7 @@ jobs:
         # The cache can bring back an older version's installer, which the upgrade tests would then pick.
         run: |
           Remove-Item -Recurse -Force C:/BuildCache/lucent-optimized/dist/bundle -ErrorAction Ignore
-          ./scripts/build-release.ps1 -MakeNsis "C:\Program Files (x86)\NSIS\makensis.exe"
+          ./scripts/build-release.ps1 -ForkRelease -Repo "${{ github.repository }}" -MakeNsis "C:\Program Files (x86)\NSIS\makensis.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: installer
@@ -65,3 +65,35 @@ jobs:
         with:
           name: upgrade-${{ matrix.from }}
           path: upgrade-log/*
+
+  release:
+    needs: [windows, upgrade]
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !cancelled() && (needs.windows.result == 'success' || inputs.installer_run) && needs.upgrade.result == 'success' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: release-assets
+          run-id: ${{ inputs.installer_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Publish GitHub Release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $manifest = Get-Content -Raw Cargo.toml
+          if ($manifest -match '(?m)^version\s*=\s*"([^"]+)"') { $ver = $Matches[1] } else { throw "version not found" }
+          $tag = "v$ver"
+          $files = Get-ChildItem release-assets -File | Select-Object -ExpandProperty FullName
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if ($exists) {
+            gh release upload $tag @files --clobber
+          } else {
+            gh release create $tag @files --title "Lucent Obsidian $tag (Fork)" --notes "Compilacion automatica de $tag con tus cambios personalizados integrados."
+          }
