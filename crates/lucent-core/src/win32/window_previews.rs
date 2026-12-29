@@ -207,17 +207,16 @@ fn thumbnail_props(source: HWND, thumb: isize, boxed: RECT, scale: (f64, f64)) -
         DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize,
     };
     if unsafe { IsIconic(source).as_bool() } {
-        let mut sz = SIZE::default();
-        if unsafe { DwmQueryThumbnailSourceSize(thumb, &mut sz) }.is_err() {
+        let Ok(sz) = (unsafe { DwmQueryThumbnailSourceSize(thumb) }) else {
             return None;
-        }
+        };
         return Some(DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
             rcDestination: iconic_dest(boxed, sz, scale)?,
+            rcSource: RECT::default(),
             opacity: 255,
             fVisible: true.into(),
             fSourceClientAreaOnly: false.into(),
-            ..Default::default()
         });
     }
     // Crop Windows 10/11's invisible resize borders, as the PNG capture does.
