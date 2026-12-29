@@ -3497,9 +3497,16 @@ impl App {
 
     fn pinned_event(&mut self, event_loop: &ActiveEventLoop, k: usize, event: WindowEvent) {
         let redraw = matches!(event, WindowEvent::RedrawRequested);
+        let was_big = self.pinned[k].is_big();
         match &event {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
-            WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => return self.pinned[k].key(key_in(key, self.mods)),
+            WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
+                self.pinned[k].key(key_in(key, self.mods));
+                if self.pinned[k].is_big() != was_big {
+                    self.sync_demand();
+                }
+                return;
+            }
             _ => {}
         }
         if let pinned::Out::Close = self.pinned[k].event(&event) {
@@ -3521,6 +3528,9 @@ impl App {
                 return;
             }
             return self.dock_widget_back(p.item);
+        }
+        if self.pinned[k].is_big() != was_big {
+            self.sync_demand();
         }
         if matches!(event, WindowEvent::Moved(_)) {
             self.update_lures();
@@ -3549,6 +3559,9 @@ impl App {
         pin.panel.set_live(live.then(|| format!("pinned-{}", pin.item.instance)));
         let style = panel::Style { settings: &self.settings, theme: &theme, size: &bar.dock.size, lang: self.lang };
         let frame = self.pinned[k].draw(&style, &bar.dock.widgets.data);
+        if self.pinned[k].is_big() != was_big {
+            self.sync_demand();
+        }
         let p = &mut self.pinned[k];
         // The notch's Settings button.
         let mut settings = false;

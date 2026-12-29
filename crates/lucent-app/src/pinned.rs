@@ -300,8 +300,10 @@ pub struct Pinned {
     pub wake: Option<Instant>,
     /// The playing cover painted behind the card (solid themes under « Ambiance Musique »).
     pub cover: Option<String>,
-    /// The media player's large card (a click switches).
+    /// The media player's large card or an open widget flyout (a click switches).
     big: bool,
+    /// Card position before expanding a floating flyout and clamping inside the monitor, restored on collapse.
+    rest_pos: Option<(i32, i32)>,
     pub notch: bool,
     pub desk: bool,
     /// Notch: under the cursor, and how far it grew toward that (0..1), last step time.
@@ -368,6 +370,23 @@ const CALL_W: f32 = 64.0;
 
 /// The notch's battery chip (glyph + percent), CSS px wide.
 const BATT_W: f32 = 52.0;
+
+/// Clamp a card's top-left (screen px) inside `work` with an 8 CSS px margin.
+fn clamp_to_work(pos: (i32, i32), card: (f32, f32), work: RECT, scale: f64, sx: f64) -> (i32, i32) {
+    let w = (card.0 as f64 * sx).round() as i32;
+    let h = (card.1 as f64 * scale).round() as i32;
+    let pad = (8.0 * scale).round() as i32;
+    let max_x = (work.right - w - pad).max(work.left + pad);
+    let max_y = (work.bottom - h - pad).max(work.top + pad);
+    (pos.0.clamp(work.left + pad, max_x), pos.1.clamp(work.top + pad, max_y))
+}
+
+fn clamp_pos_on_monitor(pos: (i32, i32), card: (f32, f32), scale: f64, sx: f64) -> (i32, i32) {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    let mon = unsafe { MonitorFromPoint(POINT { x: pos.0, y: pos.1 }, MONITOR_DEFAULTTONEAREST) };
+    let work = crate::overlay::areas(mon).map(|(w, _)| w).unwrap_or_else(|| monitor_at(pos));
+    clamp_to_work(pos, card, work, scale, sx)
+}
 
 /// Keep a valid drop exactly as placed. Otherwise try the edges of the work area
 /// and of each occupied card, including a flush fit when the gutter won't fit.
@@ -450,7 +469,7 @@ impl Pinned {
         }
         let pages = saved.pages.iter().filter_map(|it| Some((it.clone(), widgets::make(&it.widget)?))).collect();
         let pc_battery = lucent_core::win32::power::has_battery();
-        let mut p = Pinned { panel, item: saved.item.clone(), widget, press: None, save_at: None, wake: None, cover: None, big: false, notch: false, desk: saved.desk, hover: false, clicked: false, grow: 0.0, step_at: Instant::now(), rest: (0.0, 0.0), pages, pc_battery, locked: saved.locked, padlock: None, auto_hide: false, away: 0.0, tab: 0, shelf: widgets::make("shelf").expect("the shelf widget exists"), slots: Vec::new(), tile: (0.0, 0.0), slot_ws: Vec::new(), slot_h: SLOT_H, drag_page: None, carry: None, keys_page: None, typing: false, keys: [0.0; 4], lyrics_asked: String::new(), sings: false, lyric_on: String::new(), lyric_prev: String::new(), lyric_at: None, vol: Default::default(), quiet: false, levels: Default::default(), call: None, call_key: [0.0; 4], extra_w: 0.0 };
+        let mut p = Pinned { panel, item: saved.item.clone(), widget, press: None, save_at: None, wake: None, cover: None, big: false, rest_pos: None, notch: false, desk: saved.desk, hover: false, clicked: false, grow: 0.0, step_at: Instant::now(), rest: (0.0, 0.0), pages, pc_battery, locked: saved.locked, padlock: None, auto_hide: false, away: 0.0, tab: 0, shelf: widgets::make("shelf").expect("the shelf widget exists"), slots: Vec::new(), tile: c, slot_ws: Vec::new(), slot_h: SLOT_H, drag_page: None, carry: None, keys_page: None, typing: false, keys: [0.0; 4], lyrics_asked: String::new(), sings: false, lyric_on: String::new(), lyric_prev: String::new(), lyric_at: None, vol: Default::default(), quiet: false, levels: Default::default(), call: None, call_key: [0.0; 4], extra_w: 0.0 };
         if saved.desk {
             p.save_at = Some(Instant::now() + Duration::from_millis(80));
         }
@@ -472,7 +491,32 @@ impl Pinned {
     }
 
     pub fn saved(&self) -> Saved {
-        Saved { item: self.item.clone(), pos: self.panel.pos, notch: self.notch, desk: self.desk, pages: self.pages.iter().map(|p| p.0.clone()).collect(), locked: self.locked }
+        Saved { item: self.item.clone(), pos: self.rest_pos.unwrap_or(self.panel.pos), notch: self.notch, desk: self.desk, pages: self.pages.iter().map(|p| p.0.clone()).collect(), locked: self.locked }
+    }
+
+    pub fn is_big(&self) -> bool {
+        self.big
+    }
+
+    fn is_flyout_card(&self) -> bool {
+        !self.desk && !self.notch && self.item.widget != "media"
+    }
+
+    fn collapse(&mut self) {
+        if !self.big {
+            return;
+        }
+        self.big = false;
+        self.keys_page = None;
+        self.panel.radius = (self.tile.1 * 0.36).round();
+        if let Some(pos) = self.rest_pos.take() {
+            self.panel.card = self.tile;
+            self.panel.place(pos);
+        } else {
+            self.panel.resize(self.tile);
+        }
+        self.sync_keyboard();
+        self.panel.redraw();
     }
 
     /// The notch went over a game or left it: it closes if the cursor had opened it.
@@ -552,6 +596,7 @@ impl Pinned {
     fn page_changed(&mut self) {
         self.panel.instance = self.item.instance.clone();
         self.big = false;
+        self.rest_pos = None;
         self.save_at = Some(Instant::now());
         self.panel.redraw();
     }
@@ -565,6 +610,7 @@ impl Pinned {
         self.hover = false;
         self.grow = 0.0;
         self.big = false;
+        self.rest_pos = None;
         crate::overlay::keep_on_top(self.panel.hwnd, on || self.item.widget == "media");
         crate::overlay::mark_notch(self.panel.hwnd, on);
         let c = card(&self.item, size);
@@ -647,8 +693,8 @@ impl Pinned {
     }
 
     pub fn needs(&self) -> Vec<Need> {
-        // A desktop card shows the flyout view: it reads what an open flyout reads. Every page keeps its data warm.
-        let mut n: Vec<Need> = std::iter::once(&self.widget).chain(self.pages.iter().map(|p| &p.1)).flat_map(|w| w.needs(self.desk || self.notch)).collect();
+        // A desktop card or open flyout reads what an open flyout reads. Every page keeps its data warm.
+        let mut n: Vec<Need> = std::iter::once(&self.widget).chain(self.pages.iter().map(|p| &p.1)).flat_map(|w| w.needs(self.big || self.desk || self.notch)).collect();
         if self.notch {
             n.push(if self.pc_battery { Need::Telemetry } else { Need::Batteries });
             n.push(if self.call.is_some() { Need::Mic } else { Need::MicCall });
@@ -691,7 +737,9 @@ impl Pinned {
         match event {
             WindowEvent::Moved(p) => {
                 self.panel.moved((p.x, p.y));
-                self.save_at = Some(Instant::now() + Duration::from_millis(80));
+                if self.rest_pos.is_none() {
+                    self.save_at = Some(Instant::now() + Duration::from_millis(80));
+                }
                 return Out::Moved;
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
@@ -720,7 +768,7 @@ impl Pinned {
                     self.quiet = false;
                     self.clicked |= !crate::widgets::ui::inside(self.keys, c);
                     let in_page = |s: &[f32; 4]| crate::widgets::ui::inside(*s, c);
-                    self.keys_page = if self.desk { Some(0) } else { self.slots.iter().position(in_page).filter(|_| self.notch) };
+                    self.keys_page = if self.desk || (self.big && self.is_flyout_card()) { Some(0) } else { self.slots.iter().position(in_page).filter(|_| self.notch) };
                 }
                 if self.press.is_none() && self.drag_page.take().is_some() {
                     self.save_at = Some(Instant::now());
@@ -765,6 +813,7 @@ impl Pinned {
                         // snaps a window dragged to a screen edge. `about_to_wait` moves the card with the cursor.
                         if let Some((cx, cy)) = crate::overlay::cursor() {
                             self.carry = Some((cx - self.panel.pos.0, cy - self.panel.pos.1));
+                            self.rest_pos = None;
                         }
                         self.panel.redraw();
                         return Out::None;
@@ -775,9 +824,13 @@ impl Pinned {
             }
             WindowEvent::CursorLeft { .. } => (self.hover, self.clicked, self.quiet) = (false, false, false),
             WindowEvent::Focused(false) => {
-                self.keys_page = None;
+                if self.big && self.is_flyout_card() {
+                    self.collapse();
+                } else {
+                    self.keys_page = None;
+                    self.sync_keyboard();
+                }
                 self.panel.input.keys.clear();
-                self.sync_keyboard();
             }
             _ => {}
         }
@@ -789,27 +842,32 @@ impl Pinned {
 
     /// A key for the card's text field; None for one it has no use for.
     pub fn key(&mut self, key: Option<widgets::ui::KeyIn>) {
+        if matches!(key, Some(widgets::ui::KeyIn::Escape)) && self.big && self.is_flyout_card() {
+            self.collapse();
+            return;
+        }
         if let Some(k) = key.filter(|_| self.typing) {
             self.panel.input.keys.push(k);
             self.panel.redraw();
         }
     }
 
-    /// Whether the bar takes this card back, and reaches for it: not the notch (a bar at the top lies under it), nor a
-    /// desktop widget.
+    /// Whether the bar takes this card back, and reaches for it: not the notch (a bar at the top lies under it), a
+    /// desktop widget, or a temporarily expanded flyout card.
     pub fn docks(&self) -> bool {
-        !self.notch && !self.desk
+        !self.notch && !self.desk && !self.big
     }
 
-    /// The window takes the keyboard while the page clicked last has a text field: without it the keys went to the window
-    /// behind, which beeps at each one (#178). Never over a game: activating this window would push it out of the way.
+    /// The window takes the keyboard while the page clicked last has a text field, or while a floating flyout card is
+    /// open (so clicking outside collapses it and Escape works): without it the keys went to the window behind (#178).
+    /// Never over a game: activating this window would push it out of the way.
     fn sync_keyboard(&mut self) {
         let widget = match self.keys_page {
             Some(0) => Some(&self.widget),
             Some(i) => self.pages.get(i - 1).map(|p| &p.1),
             None => None,
         };
-        let on = widget.is_some_and(|w| w.wants_focus());
+        let on = (self.big && self.is_flyout_card()) || widget.is_some_and(|w| w.wants_focus());
         if on != self.typing && !(on && crate::overlay::game_screen().is_some()) {
             self.typing = on;
             crate::overlay::set_focusable(self.panel.hwnd, on);
@@ -823,6 +881,7 @@ impl Pinned {
         self.hover = false;
         self.grow = 0.0;
         self.big = false;
+        self.rest_pos = None;
         crate::overlay::keep_on_top(self.panel.hwnd, self.item.widget == "media");
         crate::overlay::mark_notch(self.panel.hwnd, false);
         self.release_notch(self.tile);
@@ -835,28 +894,76 @@ impl Pinned {
         if self.notch {
             return self.draw_notch(style, data);
         }
+        let flyout_card = self.is_flyout_card();
+        if !self.big {
+            self.tile = card(&self.item, &style.size);
+        }
         let (widget, span) = (&mut self.widget, self.item.span);
         // « Ambiance Musique » on a solid theme: the card shows the blurred cover, like the bar behind its tiles.
         let cover = self.cover.clone();
         let radius = self.panel.radius;
         let big = self.big;
+        let is_media = self.item.widget == "media";
         let mut toggle = false;
-        let frame = self.panel.draw(style, data, |ui, r| {
+        let mut close_flyout = false;
+        let mut want = None;
+        let mut flyout_w = None;
+        let mut frame = self.panel.draw(style, data, |ui, r| {
             if let Some(c) = cover.as_deref() {
                 ui.picture_blurred(&crate::island::cover_key(c), c, r, radius, 4.0);
             }
-            if !(big && widget.expanded(ui, r)) {
+            flyout_w = widget.flyout_width(ui.cx);
+            if big && is_media && widget.expanded(ui, r) {
+                // The media widget's large player was drawn in place of the tile.
+            } else if big && flyout_w.is_some() {
+                want = Some(desk_flyout(widget.as_mut(), ui, r));
+                if ui.icon_button([r[0] + r[2] - 24.0, r[1] + 4.0, 20.0, 20.0], crate::widgets::ui::glyph::CLOSE, 11.0, ui.t().faint, None) {
+                    close_flyout = true;
+                }
+            } else {
                 widget.tile(ui, r, span);
             }
             toggle = std::mem::take(&mut ui.toggle_flyout);
+            close_flyout |= std::mem::take(&mut ui.close_flyout);
         });
-        // A click on the media card switches between the bar tile and the large player.
-        if toggle && self.item.widget == "media" {
+        if big && flyout_card && close_flyout {
+            self.collapse();
+            return frame;
+        }
+        // A click on a media card switches to its large player; on any flyout-capable widget (such as Clock), opens its flyout.
+        if toggle && is_media {
             self.big = !self.big;
             let c = if self.big { (BIG.0, BIG.1) } else { card(&self.item, &style.size) };
             self.panel.radius = if self.big { 22.0 } else { (c.1 * 0.36).round() };
             self.panel.resize(c);
             self.panel.redraw();
+        } else if toggle && flyout_card && flyout_w.is_some() {
+            if self.big {
+                self.collapse();
+            } else if let Some(w) = flyout_w {
+                self.big = true;
+                self.rest_pos = Some(self.panel.pos);
+                self.keys_page = Some(0);
+                self.widget.opened(&mut frame.acts);
+                let initial = (w + 2.0 * DESK_PAD, 200.0);
+                self.panel.radius = 22.0;
+                let clamped = clamp_pos_on_monitor(self.panel.pos, initial, self.panel.scale, self.panel.sx());
+                self.panel.card = initial;
+                self.panel.place(clamped);
+                self.sync_keyboard();
+                self.panel.redraw();
+            }
+        } else if big && flyout_card {
+            if let Some(c) = want {
+                let base = self.rest_pos.unwrap_or(self.panel.pos);
+                let clamped = clamp_pos_on_monitor(base, c, self.panel.scale, self.panel.sx());
+                if (c.0 - self.panel.card.0).abs() > 0.5 || (c.1 - self.panel.card.1).abs() > 0.5 || clamped != self.panel.pos {
+                    self.panel.card = c;
+                    self.panel.place(clamped);
+                    self.panel.redraw();
+                }
+            }
+            self.sync_keyboard();
         }
         frame
     }
@@ -1652,6 +1759,18 @@ mod tests {
         assert_eq!(desk_position(work, rect(-2100, 0, 360, 360), &[], 18), (-1920, 30));
         assert_eq!(desk_position(work, rect(-50, 900, 360, 360), &[], 18), (-360, 670));
         assert_eq!(desk_position(work, rect(-650, 95, 360, 360), &[rect(-289, 95, 150, 150)], 18), (-650, 95));
+    }
+
+    #[test]
+    fn floating_flyout_clamps_within_monitor_work_area() {
+        let work = rect(0, 0, 1920, 1040);
+        // Fits at its anchored corner with margin.
+        assert_eq!(clamp_to_work((100, 80), (344.0, 420.0), work, 1.0, 1.0), (100, 80));
+        // Pushed up/left when near the bottom-right corner.
+        assert_eq!(clamp_to_work((1800, 960), (344.0, 420.0), work, 1.0, 1.0), (1568, 612));
+        // Clamped to top-left margin on negative origin secondary monitors.
+        let left_mon = rect(-1920, 0, 1920, 1080);
+        assert_eq!(clamp_to_work((-1930, -10), (344.0, 420.0), left_mon, 1.0, 1.0), (-1912, 8));
     }
 
     #[test]
